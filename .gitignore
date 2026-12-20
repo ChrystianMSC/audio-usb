@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Android build output
+android/build/
+*.apk
+*.apk.idsig
+
+# Signing keys: never commit
+*.keystore
+*.jks
+
+# Third-party tools downloaded locally (see README)
+android-sdk/
+platform-tools/
+
+# Editors / OS
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

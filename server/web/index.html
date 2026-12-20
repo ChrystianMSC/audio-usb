@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111418">
+<title>Audio USB</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+         justify-content: center; gap: 24px; font-family: system-ui, sans-serif;
+         background: #111418; color: #e8eaed; padding: 24px; box-sizing: border-box; }
+  h1 { margin: 0; font-size: 22px; font-weight: 600; }
+  #play { width: 160px; height: 160px; border-radius: 50%; border: none; font-size: 20px;
+          font-weight: 600; background: #2f6fed; color: #fff; cursor: pointer; }
+  #play.on { background: #c23b3b; }
+  .row { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 360px; }
+  .row label { width: 90px; font-size: 14px; color: #9aa0a6; }
+  .row input { flex: 1; }
+  .row span { width: 56px; text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; }
+  #status { font-size: 14px; color: #9aa0a6; text-align: center; min-height: 2.6em; white-space: pre-line; }
+</style>
+</head>
+<body>
+  <h1>Audio do PC</h1>
+  <button id="play">Tocar</button>
+  <div class="row">
+    <label for="vol">Volume</label>
+    <input id="vol" type="range" min="0" max="1.5" step="0.01" value="1">
+    <span id="volv">100%</span>
+  </div>
+  <div class="row">
+    <label for="lat">Latência mínima</label>
+    <input id="lat" type="range" min="10" max="300" step="5" value="30">
+    <span id="latv">30 ms</span>
+  </div>
+  <div id="status">Toque em "Tocar" para começar.</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let ctx, node, gain, ws, wakeLock, running = false, info = null, retryTimer;
+
+function setStatus(t) { $('status').textContent = t; }
+
+async function start() {
+  running = true;
+  $('play').textContent = 'Parar';
+  $('play').classList.add('on');
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+  connect();
+}
+
+function stop() {
+  running = false;
+  clearTimeout(retryTimer);
+  ws?.close();
+  ctx?.close();
+  ctx = node = null;
+  wakeLock?.release?.(); wakeLock = null;
+  $('play').textContent = 'Tocar';
+  $('play').classList.remove('on');
+  setStatus('Parado.');
+}
+
+async function setupAudio(rate, channels) {
+  if (ctx) await ctx.close();
+  // Usa a taxa nativa do celular (forçar outra tira o Android do caminho de baixa
+  // latência) e pede o menor buffer possível. O worklet reamostra se precisar.
+  try { ctx = new AudioContext({ latencyHint: 0 }); }
+  catch { ctx = new AudioContext({ latencyHint: 'interactive' }); }
+  await ctx.audioWorklet.addModule('player-worklet.js');
+  node = new AudioWorkletNode(ctx, 'pcm-player', {
+    numberOfInputs: 0, outputChannelCount: [2],
+    processorOptions: { srcRate: rate, channels }
+  });
+  gain = ctx.createGain();
+  gain.gain.value = +$('vol').value;
+  node.connect(gain).connect(ctx.destination);
+  node.port.postMessage({ target: +$('lat').value / 1000 });
+  node.port.onmessage = e => {
+    const { buffered, target, underruns } = e.data;
+    const device = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+    const total = Math.round((buffered + device) * 1000);
+    if (info) setStatus(`Conectado • atraso total ≈ ${total} ms\n` +
+      `buffer ${Math.round(buffered * 1000)} ms (alvo ${Math.round(target * 1000)}) • ` +
+      `celular ${Math.round(device * 1000)} ms (${ctx.sampleRate} Hz) • falhas ${underruns}`);
+  };
+  await ctx.resume();
+}
+
+function connect() {
+  if (!running) return;
+  setStatus('Conectando…');
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = async e => {
+    if (typeof e.data === 'string') {
+      info = JSON.parse(e.data);
+      await setupAudio(info.rate, info.channels);
+      return;
+    }
+    node?.port.postMessage(e.data, [e.data]);
+  };
+  ws.onclose = () => {
+    if (!running) return;
+    setStatus('Conexão perdida. Tentando de novo…');
+    retryTimer = setTimeout(connect, 1500);
+  };
+}
+
+$('play').onclick = () => running ? stop() : start();
+$('vol').oninput = e => {
+  $('volv').textContent = Math.round(e.target.value * 100) + '%';
+  if (gain) gain.gain.value = +e.target.value;
+};
+$('lat').oninput = e => {
+  $('latv').textContent = e.target.value + ' ms';
+  node?.port.postMessage({ target: +e.target.value / 1000 });
+};
+document.addEventListener('visibilitychange', async () => {
+  if (running && document.visibilityState === 'visible') {
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    ctx?.resume();
+  }
+});
+</script>
+</body>
+</html>
